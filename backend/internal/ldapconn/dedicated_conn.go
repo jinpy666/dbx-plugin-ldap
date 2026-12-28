@@ -40,11 +40,12 @@ func (s *Service) withDedicatedConn(ctx context.Context, connectionID string, fn
 	}
 
 	// 快照当前连接配置（SearchStart 同款）：只持 entry.mu 拷贝字段，
-	// 凭据不落日志/审计。
+	// 凭据不落日志/审计。profile 取拨号口径（trust-once 生效时 TLSVerify=false）。
 	entry.mu.Lock()
-	profile := entry.profile
+	profile := entry.effectiveProfileLocked()
 	secrets := entry.secrets
 	target := entry.target
+	trustOnce := entry.trustOnce
 	entry.mu.Unlock()
 
 	requestCtx, cancel := contextWithTimeout(ctx, profile)
@@ -57,8 +58,9 @@ func (s *Service) withDedicatedConn(ctx context.Context, connectionID string, fn
 		log.Printf("NOTICE: [dbx-plugin-ldap] dedicated aggregate dial failed for connection %q, falling back to shared connection: %v", connectionID, err)
 		return s.WithConn(ctx, connectionID, fn)
 	}
-	// tls_verify=false 审计留痕：独立拨号与共享建连同承诺（每次建连一条）。
-	s.emitTLSInsecureAudit(profile)
+	// TLS 校验跳过审计留痕（trust-once / tls_verify=false）：独立拨号与
+	// 共享建连同承诺（每次建连一条）。
+	s.emitTLSAudit(profile, trustOnce)
 
 	// 换代身份双检（审查 L6，对齐 connectLocked / SearchStart）：拨号窗口内
 	// 并发 Connect 换代后，不得按旧配置的凭据与旧白名单执行本次聚合读——
@@ -90,7 +92,7 @@ func (s *Service) withDedicatedConn(ctx context.Context, connectionID string, fn
 	if dialErr != nil {
 		return dialErr
 	}
-	s.emitTLSInsecureAudit(profile)
+	s.emitTLSAudit(profile, trustOnce)
 	if !s.connectionEntryCurrent(entry) {
 		_ = retryConn.Close()
 		return errEntryDetached(entry.profile.ID)

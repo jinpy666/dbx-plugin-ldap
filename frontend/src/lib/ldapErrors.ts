@@ -41,6 +41,11 @@ const CODE_RULES: Readonly<Record<number, string>> = {
 // 证书类文案对用户更有指导性，优先级高于任何精确码映射。
 const TLS_PATTERN = /certificate|x509|unknown authority|tls.*handshake/i;
 
+/** TLS/证书类错误判定（ConnectionsPanel 检查失败行的「查看证书」内联入口）。 */
+export function isLdapTLSCertError(raw: string): boolean {
+    return !!raw && TLS_PATTERN.test(raw);
+}
+
 const RULES: ReadonlyArray<{ pattern: RegExp; key: string }> = [
     // 结果码 10（Referral）：机器可读前缀或 go-ldap 原文均可命中；放在通用
     // network/timeout 规则之前，保证 referral 优先归类。

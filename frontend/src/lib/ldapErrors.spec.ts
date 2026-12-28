@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { friendlyLdapError, isTransientLdapError, parseLdapErrorMeta } from "./ldapErrors";
+import { friendlyLdapError, isLdapTLSCertError, isTransientLdapError, parseLdapErrorMeta } from "./ldapErrors";
 import { setWorkbenchLocale } from "./i18n";
 
 describe("friendlyLdapError", () => {
@@ -189,5 +189,16 @@ describe("isTransientLdapError", () => {
         expect(isTransientLdapError('connection "c1" is not connected; call connection/connect first')).toBe(false);
         expect(isTransientLdapError("some completely unknown sidecar failure")).toBe(false);
         expect(isTransientLdapError("")).toBe(false);
+    });
+});
+
+describe("isLdapTLSCertError", () => {
+    it("matches x509 / certificate / handshake failures (view-certificate entry)", () => {
+        expect(isLdapTLSCertError("tls: failed to verify certificate: x509: certificate signed by unknown authority")).toBe(true);
+        expect(isLdapTLSCertError("remote error: tls: bad certificate")).toBe(true);
+        expect(isLdapTLSCertError("connection reset by peer: certificate is valid for host.invalid, not ldap.example.com")).toBe(true);
+        expect(isLdapTLSCertError("startTLS: LDAP Result Code 2")).toBe(false);
+        expect(isLdapTLSCertError("dial tcp 10.0.0.1:636: i/o timeout")).toBe(false);
+        expect(isLdapTLSCertError("")).toBe(false);
     });
 });

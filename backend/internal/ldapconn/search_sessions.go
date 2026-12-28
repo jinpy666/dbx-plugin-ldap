@@ -103,9 +103,10 @@ func (s *Service) SearchStart(ctx context.Context, req LDAPSearchSessionRequest)
 	// this cursor. Holding entry.mu only for the copy avoids blocking all normal
 	// LDAP operations while the user pages through a large result set.
 	entry.mu.Lock()
-	profile := entry.profile
+	profile := entry.effectiveProfileLocked()
 	secrets := entry.secrets
 	target := entry.target
+	trustOnce := entry.trustOnce
 	entry.mu.Unlock()
 
 	baseDN, filter, attrs, err := s.validateSearchSessionRequest(req, profile)
@@ -127,8 +128,9 @@ func (s *Service) SearchStart(ctx context.Context, req LDAPSearchSessionRequest)
 	if err != nil {
 		return LDAPSearchSessionResult{}, err
 	}
-	// tls_verify=false 审计留痕：会话专属连接与共享建连同承诺。
-	s.emitTLSInsecureAudit(profile)
+	// TLS 校验跳过审计留痕（trust-once / tls_verify=false）：会话专属连接
+	// 与共享建连同承诺。
+	s.emitTLSAudit(profile, trustOnce)
 
 	session := &ldapSearchSession{
 		id:           uuid.NewString(),

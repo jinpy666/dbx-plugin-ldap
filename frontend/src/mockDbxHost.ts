@@ -471,6 +471,40 @@ pushMockLog({ level: "warn", method: "reconnect", connectionId: "visual-connecti
 pushMockLog({ level: "info", method: "mcp/call", connectionId: "visual-connection", detail: "tool=ldap_search_digest", result: "ok", durationMs: 120, source: "mcp" });
 pushMockLog({ level: "error", method: "ldap/entry/modify", connectionId: "visual-connection", target: "cn=alice,ou=people,dc=demo,dc=dbx", detail: "Insufficient access (fixture)", result: "error", durationMs: 9, source: "ui" });
 
+// 证书查看器 fixture：自带演示链（leaf + CA），PEM 体为占位 DER 的 base64。
+// 信任决策（trust-once）是 mock 进程内存态：ldap/tls/trust 写入、探测读取。
+const mockTrustOnce = new Set<string>();
+
+function mockCertInfo(index: number, subject: string, issuer: string, isCa: boolean, keySize: number) {
+  return {
+    index,
+    subject,
+    issuer,
+    serialNumber: index === 0 ? "5678" : "1234",
+    version: 3,
+    notBefore: Date.now() - 86_400_000,
+    notAfter: Date.now() + 365 * 86_400_000,
+    isCa,
+    signatureAlgorithm: "SHA256-RSA",
+    publicKeyAlgorithm: "RSA",
+    keySize,
+    dnsNames: index === 0 ? ["ldap.demo.internal"] : [],
+    ipAddresses: [],
+    emailAddresses: [],
+    uris: [],
+    sha1Fingerprint: index === 0 ? "0A:1B:2C:3D:4E:5F:60:71:82:93:A4:B5:C6:D7:E8:F9:0A:1B:2C:3D" : "F9:E8:D7:C6:B5:A4:93:82:71:60:5F:4E:3D:2C:1B:0A:09:08:07:06",
+    sha256Fingerprint: index === 0
+      ? "00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF"
+      : "FF:EE:DD:CC:BB:AA:99:88:77:66:55:44:33:22:11:00:FF:EE:DD:CC:BB:AA:99:88:77:66:55:44:33:22:11:00",
+    pem: "-----BEGIN CERTIFICATE-----\nAAECAwQ=\n-----END CERTIFICATE-----\n",
+  };
+}
+
+const MOCK_CERT_CHAIN = [
+  mockCertInfo(0, "CN=ldap.demo.internal", "CN=Fixture Root CA", false, 2048),
+  mockCertInfo(1, "CN=Fixture Root CA", "CN=Fixture Root CA", true, 4096),
+];
+
 const invoke: DbxPluginApi["invoke"] = async <T = unknown>(method: string, rawParams?: unknown) => {
   const input = (rawParams ?? {}) as Record<string, unknown>;
   let result: unknown = { success: true };
@@ -501,6 +535,27 @@ const invoke: DbxPluginApi["invoke"] = async <T = unknown>(method: string, rawPa
     // 连接体检（连接面板/F12 服务器信息用）：fixture 环境总是可达，
     // network 段给固定小延迟、bind 段按 fixture 放行。契约同后端 check.go。
     result = { ok: true, network: { ok: true, latencyMs: 1 }, bind: { ok: true } };
+  } else if (method === "ldap/tls/certificate") {
+    // 证书探测（证书查看器用）：fixture 返回自带演示链（leaf+CA），契约同
+    // 后端 tlsinfo.go。fixture 证书故意校验不通过 → 信任决策入口可走查；
+    // trust-once 是进程内存态（刷新复位），信任前探测恒 false。
+    const connectionId = String(input.connectionId ?? "");
+    if (!connectionId) throw new Error("connectionId is required");
+    result = {
+      available: true,
+      tlsMode: "ldaps",
+      verified: false,
+      verifyError: "x509: certificate signed by unknown authority (fixture)",
+      verifyEnforced: true,
+      trustOnce: mockTrustOnce.has(connectionId),
+      capturedAt: Date.now(),
+      chain: MOCK_CERT_CHAIN,
+    };
+  } else if (method === "ldap/tls/trust") {
+    const connectionId = String(input.connectionId ?? "");
+    if (!connectionId) throw new Error("connectionId is required");
+    mockTrustOnce.add(connectionId);
+    result = { success: true };
   } else if (method === "ldap/schema")
     result = {
       attributeTypes: attributeTypeDefinitions,

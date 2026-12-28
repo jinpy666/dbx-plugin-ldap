@@ -220,13 +220,9 @@ func ldapTLSConfig(profile Profile, required bool, logicalHost string) (*tls.Con
 		MinVersion:         tls.VersionTLS12,
 	}
 	if path := strings.TrimSpace(profile.TLSCAPath); profile.TLSVerify && path != "" {
-		pem, err := os.ReadFile(path)
+		pool, err := loadLDAPCAPool(path)
 		if err != nil {
-			return nil, fmt.Errorf("read tls_ca_path: %w", err)
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("tls_ca_path %q contains no usable certificate", path)
+			return nil, err
 		}
 		cfg.RootCAs = pool
 	}
@@ -234,6 +230,21 @@ func ldapTLSConfig(profile Profile, required bool, logicalHost string) (*tls.Con
 		return nil, err
 	}
 	return cfg, nil
+}
+
+// loadLDAPCAPool 读取 PEM CA 文件为信任池（ldapTLSConfig 强制校验与探测
+// 的 report-only 校验共用，同一口径）。错误只含路径与解析结论，不含文件
+// 内容。
+func loadLDAPCAPool(path string) (*x509.CertPool, error) {
+	pemBytes, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read tls_ca_path: %w", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pemBytes) {
+		return nil, fmt.Errorf("tls_ca_path %q contains no usable certificate", path)
+	}
+	return pool, nil
 }
 
 // ldapAppendClientCert 加载 mTLS 客户端证书（tls_client_cert_path +

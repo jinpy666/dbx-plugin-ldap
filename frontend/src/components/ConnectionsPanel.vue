@@ -1,13 +1,16 @@
 <script setup lang="ts">
 // 连接状态面板：ldap/connections/statuses（多连接 status/lastError/lastUsedAt）
-// + 每行 ldap/check 连接体检（network/bind 两段，行间互不阻塞）。
+// + 每行 ldap/check 连接体检（network/bind 两段，行间互不阻塞）+ 每行证书查看
+// （CertificateDialog：探测取证 / 导出 / 信任决策——检查失败且属 TLS 证书类
+// 时行内出现「查看证书」内联入口；信任完成后自动重跑该行检查刷新绿/红）。
 import { ref, watch } from "vue";
-import { Activity, Fingerprint, Loader2, Network, RefreshCw, X } from "@lucide/vue";
+import { Activity, Fingerprint, Loader2, Network, RefreshCw, ShieldCheck, X } from "@lucide/vue";
 import { getLdapConnectionId, ldapApi, type LdapConnectionStatus } from "../lib/api";
 import { describeLdapCheckResult } from "../lib/ldapCheck";
-import { friendlyLdapError } from "../lib/ldapErrors";
+import { friendlyLdapError, isLdapTLSCertError } from "../lib/ldapErrors";
 import { useModalA11y } from "../lib/modal";
 import { t, workbenchLocale } from "../lib/i18n";
+import CertificateDialog from "./CertificateDialog.vue";
 
 const props = defineProps<{
   open: boolean;
@@ -17,18 +20,22 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: "close"): void;
   (e: "error", message: string): void;
+  (e: "notify", message: string): void;
 }>();
 
 const statuses = ref<LdapConnectionStatus[]>([]);
 const loading = ref(false);
 
 // 每行独立的连接检查状态：running=检查中（按钮禁用，行间互不阻塞）；
-// message/failed=最近一次结果（再次点击重查会整体覆盖）。
+// message/failed=最近一次结果（再次点击重查会整体覆盖）；certHint=失败原因
+// 属 TLS 证书类（x509/握手），行内提供「查看证书」入口直通证书查看器。
 interface CheckRowState {
   running: boolean;
   message?: string;
   /** true → 错误色（form-error），否则 muted。 */
   failed?: boolean;
+  /** true → 行内显示「查看证书」内联入口。 */
+  certHint?: boolean;
 }
 
 const IDLE_CHECK: CheckRowState = Object.freeze({ running: false });
@@ -46,13 +53,23 @@ async function runCheck(connectionId: string) {
     // 默认不传 level = network+bind 两段都查；结果归一在 lib/ldapCheck 纯函数。
     const result = await ldapApi.check(connectionId);
     const described = describeLdapCheckResult(result);
-    checkStates.value[connectionId] = { running: false, message: described.message, failed: described.failed };
-  } catch (cause) {
-    // 后端未合入 / 连接未知等业务错误 → 行内展示失败文案，不影响其他行。
+    // TLS 证书类失败（网络段拨号/StartTLS 升级是 x509 错误的主产地）给内联
+    // 查看证书入口；普通网络/认证失败不给。
+    const rawError = result.network?.error ?? result.bind?.error ?? "";
     checkStates.value[connectionId] = {
       running: false,
-      message: t("connections.checkFail", { error: cause instanceof Error ? cause.message : String(cause) }),
+      message: described.message,
+      failed: described.failed,
+      certHint: described.failed && isLdapTLSCertError(rawError),
+    };
+  } catch (cause) {
+    // 后端未合入 / 连接未知等业务错误 → 行内展示失败文案，不影响其他行。
+    const raw = cause instanceof Error ? cause.message : String(cause);
+    checkStates.value[connectionId] = {
+      running: false,
+      message: t("connections.checkFail", { error: raw }),
       failed: true,
+      certHint: isLdapTLSCertError(raw),
     };
   }
 }
@@ -117,6 +134,23 @@ async function load() {
   }
 }
 
+// -- 证书查看器（CertificateDialog）-------------------------------------------
+// 每行独立入口：探测/信任都以该行 connectionId 为准（不跟随全局当前连接）。
+// 信任完成后重跑该行检查：trust-once 生效 → 拨号口径 TLSVerify=false → 行内
+// 文案转绿，用户在同一处看到闭环。
+
+const certDialogOpen = ref(false);
+const certDialogConnectionId = ref("");
+
+function openCert(connectionId: string) {
+  certDialogConnectionId.value = connectionId;
+  certDialogOpen.value = true;
+}
+
+function onCertTrusted(connectionId: string) {
+  void runCheck(connectionId);
+}
+
 function stateLabel(state: string): string {
   if (state === "connected") return t("connections.stateConnected");
   if (state === "error") return t("connections.stateError");
@@ -175,6 +209,15 @@ useModalA11y(
               v-else-if="checkStateOf(status.connectionId).message"
               :class="checkStateOf(status.connectionId).failed ? 'form-error' : 'muted'"
             >{{ checkStateOf(status.connectionId).message }}</span>
+            <!-- TLS 证书类失败：行内「查看证书」直通证书查看器（ADS 同款信任决策入口）。 -->
+            <button
+              v-if="checkStateOf(status.connectionId).certHint && !checkStateOf(status.connectionId).running"
+              type="button"
+              class="toolbar-button cert-hint-button"
+              @click="openCert(status.connectionId)"
+            >
+              <ShieldCheck aria-hidden="true" /><span>{{ t("connections.viewCert") }}</span>
+            </button>
             <!-- 身份查询结果（F3）：与检查结果各自独立、互不覆盖。 -->
             <span
               v-if="whoamiStateOf(status.connectionId).message"
@@ -208,6 +251,17 @@ useModalA11y(
               <Loader2 v-if="whoamiStateOf(status.connectionId).running" class="spinning" />
               <Fingerprint v-else />
             </button>
+            <!-- 证书查看：任意连接行可用（探测无会话依赖）；按行 connectionId。 -->
+            <button
+              type="button"
+              class="icon-button cert-button"
+              style="flex: 0 0 24px"
+              :title="t('connections.viewCert')"
+              :aria-label="t('connections.viewCert')"
+              @click="openCert(status.connectionId)"
+            >
+              <ShieldCheck />
+            </button>
           </span>
         </li>
       </ul>
@@ -217,4 +271,13 @@ useModalA11y(
       </footer>
     </div>
   </div>
+  <!-- 证书查看器：面板弹层的子弹层（EntryEditor→DnPicker 同款嵌套模式）。 -->
+  <CertificateDialog
+    :open="certDialogOpen"
+    :connection-id="certDialogConnectionId"
+    @close="certDialogOpen = false"
+    @error="emit('error', $event)"
+    @notify="emit('notify', $event)"
+    @trusted="onCertTrusted"
+  />
 </template>

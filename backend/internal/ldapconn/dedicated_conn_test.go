@@ -263,7 +263,7 @@ func TestDedicatedDialAndCheckDialLeaveTLSInsecureAudit(t *testing.T) {
 	s.checkDialFn = func(Profile, connTarget, time.Duration) (*ldap.Conn, error) {
 		return dialConn, nil
 	}
-	if _, err := s.checkDial(context.Background(), insecure, connTarget{Host: "ldap.example.com", Port: 636}); err != nil {
+	if _, err := s.checkDial(context.Background(), insecure, connTarget{Host: "ldap.example.com", Port: 636}, false); err != nil {
 		t.Fatalf("checkDial: %v", err)
 	}
 

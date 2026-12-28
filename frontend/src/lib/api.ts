@@ -114,6 +114,52 @@ export interface LdapCheckResult {
   bind: { ok: boolean; skipped?: boolean; error?: string };
 }
 
+/** ldap/tls/certificate 链内单张证书（index 0 = 服务器证书，其余为上级 CA）。 */
+export interface LdapCertificateInfo {
+  index: number;
+  subject: string;
+  issuer: string;
+  /** 序列号十六进制（无分隔）。 */
+  serialNumber: string;
+  version: number;
+  /** unix 毫秒时间戳（sidecar JSON number）。 */
+  notBefore: number;
+  notAfter: number;
+  isCa: boolean;
+  signatureAlgorithm: string;
+  publicKeyAlgorithm: string;
+  /** 公钥位宽（未知算法缺省）。 */
+  keySize?: number;
+  dnsNames?: string[];
+  emailAddresses?: string[];
+  ipAddresses?: string[];
+  uris?: string[];
+  /** 冒号分隔大写十六进制指纹。 */
+  sha1Fingerprint: string;
+  sha256Fingerprint: string;
+  pem: string;
+}
+
+/**
+ * ldap/tls/certificate 探测结果：available=false 时 chain 为空——tlsMode=none
+ * （未启用 TLS，非错误、无 probeError）或探测失败（probeError 说明原因）。
+ * verified/verifyError 是 report-only 校验结论（探测不强制），口径与真实
+ * 建连一致；verifyEnforced=false 表示连接配置已选择跳过强制校验。
+ */
+export interface LdapTLSCertificateResult {
+  available: boolean;
+  tlsMode: "ldaps" | "starttls" | "none";
+  probeError?: string;
+  verified: boolean;
+  verifyError?: string;
+  verifyEnforced: boolean;
+  /** 会话级信任（ldap/tls/trust 设置；断开/换配置即失效）。 */
+  trustOnce: boolean;
+  /** unix 毫秒时间戳。 */
+  capturedAt?: number;
+  chain?: LdapCertificateInfo[];
+}
+
 export interface SchemaResult {
   /** attributeTypes / objectClasses：真实 sidecar 返回结构体数组
    *（{oid,name,names,syntax,...}），mock / 旧 sidecar 返回 raw 定义串数组。 */
@@ -337,6 +383,18 @@ export const ldapApi = {
       { connectionId, ...(level ? { level } : {}) },
       { timeoutMs: 15000 },
     );
+  },
+
+  // 证书探测（ldap/tls/certificate）：探测式独立握手（无 bind、零目录副
+  // 作用），校验失败/未信任也返回链。探测窗口后端收紧到 3s，这里给足排队
+  // 余量。
+  tlsCertificate(connectionId: string) {
+    return callLdap<LdapTLSCertificateResult>("ldap/tls/certificate", { connectionId }, { timeoutMs: 15000 });
+  },
+
+  // 信任本次会话（ldap/tls/trust）：会话级，断开/换配置重连即失效。
+  tlsTrust(connectionId: string) {
+    return callLdap<{ success: boolean }>("ldap/tls/trust", { connectionId }, { timeoutMs: 15000 });
   },
 
   presetsList() {

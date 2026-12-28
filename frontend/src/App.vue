@@ -1562,7 +1562,7 @@ onBeforeUnmount(() => {
       @error="showError"
       @notify="showNotice"
     />
-    <ConnectionsPanel :open="connectionsOpen" :disabled="!ready" @close="connectionsOpen = false" @error="showError" />
+    <ConnectionsPanel :open="connectionsOpen" :disabled="!ready" @close="connectionsOpen = false" @error="showError" @notify="showNotice" />
     <RootDseDialog :open="rootDseOpen" :connection="connection" @close="rootDseOpen = false" @error="showError" @notify="showNotice" @set-base="setBrowseBase" />
   </div>
 </template>

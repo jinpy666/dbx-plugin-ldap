@@ -84,7 +84,8 @@ func (s *Service) Check(ctx context.Context, req LDAPCheckRequest) (LDAPCheckRes
 	}
 
 	entry.mu.Lock()
-	profile, target := entry.profile, entry.target
+	profile, target := entry.effectiveProfileLocked(), entry.target
+	trustOnce := entry.trustOnce
 	hasSession := entry.conn != nil
 	entry.mu.Unlock()
 
@@ -96,7 +97,7 @@ func (s *Service) Check(ctx context.Context, req LDAPCheckRequest) (LDAPCheckRes
 	}
 
 	// network 段：全新短拨号（拨完即关，不残留连接、不改连接表状态）。
-	latencyMs, err := s.checkDial(ctx, profile, target)
+	latencyMs, err := s.checkDial(ctx, profile, target, trustOnce)
 	if err != nil {
 		result.OK = false
 		result.Network = LDAPCheckSegment{OK: false, Error: err.Error()}
@@ -130,7 +131,7 @@ func (s *Service) Check(ctx context.Context, req LDAPCheckRequest) (LDAPCheckRes
 // checkDial 执行 network 段：3s 超时内全新拨号一次并返回毫秒延迟。
 // ldap.DialURL 不感知 ctx，超时经 net.Dialer 期限生效；父 ctx 更紧时收缩
 // 拨号窗口。
-func (s *Service) checkDial(ctx context.Context, profile Profile, target connTarget) (int, error) {
+func (s *Service) checkDial(ctx context.Context, profile Profile, target connTarget, trustOnce bool) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, checkNetworkTimeout)
 	defer cancel()
 	timeout := checkNetworkTimeout
@@ -145,8 +146,9 @@ func (s *Service) checkDial(ctx context.Context, profile Profile, target connTar
 		return 0, err
 	}
 	defer conn.Close()
-	// tls_verify=false 审计留痕：network 段是真实建连，与共享建连同承诺。
-	s.emitTLSInsecureAudit(profile)
+	// TLS 校验跳过审计留痕（trust-once / tls_verify=false）：network 段是
+	// 真实建连，与共享建连同承诺。
+	s.emitTLSAudit(profile, trustOnce)
 	return int(time.Since(start).Milliseconds()), nil
 }
 

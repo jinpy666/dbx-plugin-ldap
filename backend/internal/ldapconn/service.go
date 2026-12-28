@@ -39,11 +39,27 @@ type connEntry struct {
 	secrets bindSecrets // binding: secret；仅存内存，禁止落日志/审计/事件
 	target  connTarget  // runtime 拨号端点
 
+	// trustOnce 是会话级证书信任（证书查看器的「信任本次会话」）：内存标志，
+	// 断开/换配置重连（条目重建）即失效，不落盘。生效时拨号口径的
+	// TLSVerify=false（effectiveProfileLocked），每次建连发 tls-trust-once 审计。
+	trustOnce   bool
 	conn        *ldap.Conn
 	connectedAt int64 // unix ms
 	lastUsedAt  int64 // unix ms
 	status      string
 	lastError   string
+}
+
+// effectiveProfileLocked 返回拨号口径的 Profile（调用方须持 entry.mu）：
+// trust-once 生效时把 TLSVerify 折成 false——会话级信任与 tls_verify=false
+// 走完全同一条建连代码路径，审计层区分来源（tls-trust-once）。存储的
+// profile 不动（不可变契约保持）。
+func (e *connEntry) effectiveProfileLocked() Profile {
+	profile := e.profile
+	if e.trustOnce {
+		profile.TLSVerify = false
+	}
+	return profile
 }
 
 // closeLocked 关闭底层连接（调用方须持 entry.mu）。
@@ -611,7 +627,7 @@ func (s *Service) connectLocked(ctx context.Context, entry *connEntry) error {
 	if !s.connectionEntryCurrent(entry) {
 		return errEntryDetached(entry.profile.ID)
 	}
-	conn, err := s.connectDialFn(ctx, entry.profile, entry.target, entry.secrets)
+	conn, err := s.connectDialFn(ctx, entry.effectiveProfileLocked(), entry.target, entry.secrets)
 	if err != nil {
 		entry.status = "error"
 		entry.lastError = err.Error()
@@ -627,7 +643,8 @@ func (s *Service) connectLocked(ctx context.Context, entry *connEntry) error {
 	entry.lastUsedAt = now
 	entry.status = "connected"
 	entry.lastError = ""
-	s.emitTLSInsecureAudit(entry.profile)
+	// 调用方（withConn）已持 entry.mu：trustOnce/effectiveProfile 直接读。
+	s.emitTLSAudit(entry.effectiveProfileLocked(), entry.trustOnce)
 	// 惰性建连成功留痕（首次领域调用/断线重连都会走到这里；失败路径由请求
 	// 层日志覆盖，不在此重复记 error）。
 	s.EmitLog(logbuf.Entry{
@@ -656,14 +673,14 @@ func errEntryDetached(connectionID string) error {
 	return fmt.Errorf("connection %q was disconnected while connecting; retry the operation", connectionID)
 }
 
-// emitTLSInsecureAudit 在 tls_verify=false 且本次连接实际启用 TLS（ldaps 或
-// StartTLS）时发一条审计记录（实施文档 §10：tls_verify=false 走
-// InsecureSkipVerify，审计留痕；连接级显式配置，非默认行为）。只在 dial
-// 成功后触发，每次建连一条；target 不含凭据，仅记录 URL scheme。
-// 审查 M1：Result 保持 ok/denied/error 三值契约（不引入第四值 warning——
-// 前端 auditFeed 会把越约值折算成红色 error 误导排障），"验证已关闭"的
-// 警示语义放 Detail 字段透出。
-func (s *Service) emitTLSInsecureAudit(profile Profile) {
+// emitTLSAudit 在本次建连实际启用 TLS（ldaps 或 StartTLS）且证书校验被跳过
+// 时发一条审计记录（每次建连一条，检查/独立拨号与共享建连同承诺；dial 成功
+// 后触发）。trust-once 优先记 tls-trust-once（用户在证书查看器显式信任、
+// 未持久化），否则按连接配置的 tls_verify=false 记 tls-insecure。
+// target 不含凭据，仅记录 URL；审查 M1：Result 保持 ok/denied/error 三值
+// 契约（不引入第四值 warning——前端 auditFeed 会把越约值折算成红色 error
+// 误导排障），警示语义放 Detail 字段透出。
+func (s *Service) emitTLSAudit(profile Profile, trustOnce bool) {
 	if profile.TLSVerify {
 		return
 	}
@@ -674,6 +691,16 @@ func (s *Service) emitTLSInsecureAudit(profile Profile) {
 	if scheme != "ldaps" && !profile.UseStartTLS {
 		return
 	}
+	if trustOnce {
+		s.EmitAudit(AuditRecord{
+			ConnectionID: profile.ID,
+			Action:       "tls-trust-once",
+			Target:       profile.URL,
+			Result:       "ok",
+			Detail:       "warning: TLS certificate verification bypassed for this session (user-approved in certificate viewer); not persisted",
+		})
+		return
+	}
 	s.EmitAudit(AuditRecord{
 		ConnectionID: profile.ID,
 		Action:       "tls-insecure",
@@ -681,6 +708,11 @@ func (s *Service) emitTLSInsecureAudit(profile Profile) {
 		Result:       "ok",
 		Detail:       "warning: tls_verify=false, TLS server certificate verification skipped (InsecureSkipVerify)",
 	})
+}
+
+// emitTLSInsecureAudit 是 emitTLSAudit 的非信任入口（连接配置口径）。
+func (s *Service) emitTLSInsecureAudit(profile Profile) {
+	s.emitTLSAudit(profile, false)
 }
 
 func (s *Service) lookup(connectionID string) *connEntry {

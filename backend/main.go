@@ -210,6 +210,10 @@ func (h *pluginHandler) dispatch(method string, params json.RawMessage) (any, *d
 		return h.forwardSchema(params)
 	case "ldap/check":
 		return h.forwardCheck(params)
+	case "ldap/tls/certificate":
+		return h.forwardTLSCertificate(params)
+	case "ldap/tls/trust":
+		return h.forwardTLSTrust(params)
 	case "ldap/entry/add":
 		return h.forwardAddEntry(params)
 	case "ldap/entry/modify":
@@ -403,6 +407,32 @@ func (h *pluginHandler) forwardCheck(params json.RawMessage) (any, *dbxpluginsdk
 		return nil, bizError(err)
 	}
 	return result, nil
+}
+
+// forwardTLSCertificate 处理 ldap/tls/certificate（探测式证书捕获：校验
+// 失败/未信任也返回链，查看器与信任决策的数据源）。
+func (h *pluginHandler) forwardTLSCertificate(params json.RawMessage) (any, *dbxpluginsdk.PluginError) {
+	var req ldapconn.LDAPTLSCertificateRequest
+	if perr := decodeParams(params, &req); perr != nil {
+		return nil, perr
+	}
+	result, err := h.svc.TLSCertificate(getContext(), req)
+	if err != nil {
+		return nil, bizError(err)
+	}
+	return result, nil
+}
+
+// forwardTLSTrust 处理 ldap/tls/trust（会话级信任决策；断开/换配置即失效）。
+func (h *pluginHandler) forwardTLSTrust(params json.RawMessage) (any, *dbxpluginsdk.PluginError) {
+	var req ldapconn.LDAPTLSTrustRequest
+	if perr := decodeParams(params, &req); perr != nil {
+		return nil, perr
+	}
+	if err := h.svc.TLSTrustOnce(req.ConnectionID); err != nil {
+		return nil, bizError(err)
+	}
+	return map[string]any{"success": true}, nil
 }
 
 func (h *pluginHandler) forwardAddEntry(params json.RawMessage) (any, *dbxpluginsdk.PluginError) {
