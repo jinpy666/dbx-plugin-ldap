@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""M3/TLS smoke test for the dbx-ldap-plugin sidecar (scenarios T1-T6, A1-A5).
+"""M3/TLS smoke test for the dbx-ldap-plugin sidecar (scenarios T1-T9, A1-A5).
 
 Covers the X-C路 M3 tasks over a live OpenLDAP container with LDAPS/StartTLS
 (docker-compose.ldap-tls-test.yml, bitnami/openldap, self-signed server cert):
@@ -10,6 +10,9 @@ Covers the X-C路 M3 tasks over a live OpenLDAP container with LDAPS/StartTLS
     T4  ldaps:// with tls_verify=true (self-signed)           -> dial rejected (certificate error)
     T5  ldaps + use_starttls=true                             -> rejected (mutually exclusive)
     T6  structured form: bare host + tls_mode=ldaps + port    -> success (v0.1.19 fields)
+    T7  ldap/tls/certificate on failing verify                -> chain captured (verified=false, enforced=true)
+    T8  ldap/tls/trust session trust                          -> check network passes + tls-trust-once audit; reset on reconnect
+    T9  probe posture: plain / loose verify                   -> available=false (none) / verifyEnforced=false
     A1  external (SASL EXTERNAL) over TCP                     -> real bind attempted (no "planned for M3")
     A2  digest_md5                                            -> PASS or SKIP when server lacks the SASL mech
     A3  ntlm (no AD in container)                             -> real NTLMSSP bind attempted (mech-missing error ok)
@@ -266,6 +269,108 @@ def run_t6(client: SidecarClient) -> None:
         raise AssertionError(f"structured-field ldaps connection/test did not succeed: {result}")
 
 
+# -- TLS certificate viewer / session trust scenarios (T7-T9) ------------------
+
+CERT_VIEW_CONNECTION = "smoke-tls-cert"
+
+
+def assert_tls_cert_error(text: str) -> None:
+    """证书类失败判定（与前端 isLdapTLSCertError 同口径的标记集合）。"""
+    lowered = text.lower()
+    if not any(marker in lowered for marker in ("certificate", "x509", "tls", "verify", "authority", "handshake")):
+        raise AssertionError(f"expected a TLS verification failure, got: {text}")
+
+
+@scenario("T7", "ldap/tls/certificate captures chain on failing verify")
+def run_t7(client: SidecarClient) -> None:
+    """T7 probe-first 取证：strict（tls_verify=true）连接拨不上，探测照样
+    返回自签链（available=true / verified=false / verifyEnforced=true），
+    leaf 证书字段齐全（IMPL_PLAN §5.2.1 契约）。"""
+    connect(client, make_connection(CERT_VIEW_CONNECTION, f"ldaps://{HOST}:{LDAPS_PORT}", tls_verify=True))
+    result = domain(client, "ldap/tls/certificate", {})
+    if result.get("available") is not True:
+        raise AssertionError(f"expected chain capture despite failing verify: {result}")
+    if result.get("verified") is not False:
+        raise AssertionError(f"self-signed chain must report verified=false: {result.get('verified')}")
+    if result.get("verifyEnforced") is not True:
+        raise AssertionError(f"strict connection must report verifyEnforced=true: {result.get('verifyEnforced')}")
+    if result.get("trustOnce") is not False:
+        raise AssertionError(f"trust-once must default to false before any trust call: {result.get('trustOnce')}")
+    assert_tls_cert_error(str(result.get("verifyError", "")))
+    chain = result.get("chain") or []
+    if not chain:
+        raise AssertionError("probe returned an empty chain")
+    leaf = chain[0]
+    for field in ("subject", "issuer", "serialNumber", "notBefore", "notAfter",
+                  "signatureAlgorithm", "publicKeyAlgorithm",
+                  "sha1Fingerprint", "sha256Fingerprint", "pem"):
+        if not leaf.get(field):
+            raise AssertionError(f"leaf certificate missing {field}")
+    if "BEGIN CERTIFICATE" not in leaf["pem"]:
+        raise AssertionError("leaf pem is not PEM-encoded")
+    # 未信任前 ldap/check 的 network 段必须失败且属证书类（T8 的基线）。
+    check = domain(client, "ldap/check", {})
+    network_error = str((check.get("network") or {}).get("error", ""))
+    if (check.get("network") or {}).get("ok") is True:
+        raise AssertionError(f"network segment unexpectedly passing before trust: {check}")
+    assert_tls_cert_error(network_error)
+
+
+@scenario("T8", "ldap/tls/trust flips session dial posture; resets on reconnect")
+def run_t8(client: SidecarClient) -> None:
+    """T8 会话级信任（IMPL_PLAN §5.2.1）：trust → check network 段转绿、
+    探测报告 trustOnce=true；audit.jsonl 落 tls-trust-once（无凭据）；断开
+    重连（条目重建）后标志必须复位——不落盘、会话作用域。"""
+    if domain(client, "ldap/tls/trust", {}).get("success") is not True:
+        raise AssertionError("ldap/tls/trust did not succeed")
+    probe = domain(client, "ldap/tls/certificate", {})
+    if probe.get("trustOnce") is not True:
+        raise AssertionError(f"probe does not report trustOnce after trust: {probe.get('trustOnce')}")
+    check = domain(client, "ldap/check", {})
+    if (check.get("network") or {}).get("ok") is not True:
+        raise AssertionError(f"network segment still failing after trust: {check}")
+
+    data_dir = DATA_DIR or CURRENT_DATA_DIR["path"]
+    if not data_dir:
+        raise SkipScenario("no data dir known; audit row check skipped")
+    rows = [rec for rec in read_audit_lines(data_dir) if rec.get("action", "").endswith("tls-trust-once")]
+    if not rows:
+        raise AssertionError("audit.jsonl has no tls-trust-once row after trust + check dial")
+    password = os.environ["LDAP_ADMIN_PASSWORD"]
+    for rec in rows:
+        if password and password in json.dumps(rec):
+            raise AssertionError("tls-trust-once audit leaked a credential")
+
+    client.request("connection/disconnect", {"connection": {"id": CERT_VIEW_CONNECTION}})
+    connect(client, make_connection(CERT_VIEW_CONNECTION, f"ldaps://{HOST}:{LDAPS_PORT}", tls_verify=True))
+    probe_after = domain(client, "ldap/tls/certificate", {})
+    if probe_after.get("trustOnce") is not False:
+        raise AssertionError(
+            f"trust flag survived disconnect+reconnect (must be session-scoped): {probe_after.get('trustOnce')}"
+        )
+
+
+@scenario("T9", "probe posture: plain short-circuits, loose reports disabled")
+def run_t9(client: SidecarClient) -> None:
+    """T9 探测口径两态：plain 连接 available=false（tlsMode=none、无
+    probeError、零网络流量）；tls_verify=false 连接 verifyEnforced=false
+    （配置关闭，区别于校验失败）且链可用。"""
+    connect(client, make_connection("smoke-tls-plain", f"ldap://{HOST}:{LDAP_PORT}"))
+    plain = domain(client, "ldap/tls/certificate", {})
+    if plain.get("available") is not False or plain.get("tlsMode") != "none":
+        raise AssertionError(f"plain probe must short-circuit unavailable/none: {plain}")
+    if plain.get("probeError"):
+        raise AssertionError(f"plain probe must not carry probeError: {plain.get('probeError')}")
+    connect(client, make_connection("smoke-tls-loose", f"ldaps://{HOST}:{LDAPS_PORT}", tls_verify=False))
+    loose = domain(client, "ldap/tls/certificate", {})
+    if loose.get("available") is not True or not (loose.get("chain") or []):
+        raise AssertionError(f"loose probe must capture the chain: {loose}")
+    if loose.get("verifyEnforced") is not False:
+        raise AssertionError(f"loose connection must report verifyEnforced=false: {loose.get('verifyEnforced')}")
+    if loose.get("verified") is not False:
+        raise AssertionError(f"self-signed chain under loose config still not trusted: {loose.get('verified')}")
+
+
 # -- M3 auth scenarios (A) -----------------------------------------------------
 
 @scenario("A1", "external (SASL EXTERNAL) over TCP attempts real bind")
@@ -447,6 +552,9 @@ STEPS = [
     ("T4", "ldaps tls_verify=true rejects self-signed", run_t4),
     ("T5", "ldaps + use_starttls mutually exclusive", run_t5),
     ("T6", "structured form (host/tls_mode) over ldaps", run_t6),
+    ("T7", "tls/certificate captures chain on failing verify", run_t7),
+    ("T8", "tls/trust session trust + audit + reset", run_t8),
+    ("T9", "probe posture: plain none / loose disabled", run_t9),
     ("A1", "external (SASL EXTERNAL) real bind path", run_a1),
     ("A2", "digest_md5 (SASL mech dependent)", run_a2),
     ("A3", "ntlm real bind attempt (no AD)", run_a3),
@@ -456,7 +564,7 @@ STEPS = [
 
 
 def report() -> None:
-    widths = (4, 46, 6)
+    widths = (4, 52, 6)
     print(f"{'No.':<{widths[0]}} {'Scenario':<{widths[1]}} {'Status':<{widths[2]}} Detail")
     for result in RESULTS:
         print(f"{result.no:<{widths[0]}} {result.name:<{widths[1]}} {result.status:<{widths[2]}} {result.detail}")
@@ -530,7 +638,8 @@ def main() -> int:
                 fn(client)
         finally:
             for connection_id in ("smoke-tls-test", "smoke-tls-main", "smoke-starttls", "smoke-tls-strict",
-                                  "smoke-tls-mutex", "smoke-external", "smoke-digest", "smoke-ntlm",
+                                  "smoke-tls-mutex", "smoke-tls-cert", "smoke-tls-plain", "smoke-tls-loose",
+                                  "smoke-external", "smoke-digest", "smoke-ntlm",
                                   "smoke-ntlmhash-empty", "smoke-ntlmhash", "smoke-krb-nocfg", "smoke-krb-deadkdc"):
                 try:
                     client.request("connection/disconnect", {"connection": {"id": connection_id}})
