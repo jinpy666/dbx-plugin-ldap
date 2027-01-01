@@ -31,6 +31,9 @@
 | SNI/服务器名覆盖 | 🔶（跟随 URL） | ✅ tls_server_name | ✅ | — |
 | 客户端证书（mTLS） | ✅ | ✅ tls_client_cert_path + tls_client_key_path（PEM 路径，starttls/ldaps 联动显隐；本轮） | ✅ | — |
 | 加密关闭时隐藏证书设置 | ✅ | 🔶 本轮补：manifest tls_* 字段随 tls_mode 联动显隐 | ✅（本轮） | — |
+| 证书查看器 | ✅（Certificate Viewer：链/详情/指纹） | ✅ `ldap/tls/certificate` 探测式取证（校验失败也返回链；probe-first 独立握手，无 bind 零目录副作用）+ CertificateDialog 链/详情/指纹/PEM 渲染，连接面板每行入口 + 检查失败行内入口 | ✅（本轮） | — |
+| 证书导出 | ✅ | ✅ PEM（文本）/DER（解码字节）单张导出，走 fileSave 三级回退（宿主另存为 → File System Access → Blob 下载）；只含公开证书材料，无私钥 | ✅（本轮） | — |
+| 信任决策（session trust） | ✅（信任对话框） | ✅ `ldap/tls/trust` 会话级信任：connEntry 内存标志折 TLSVerify=false 进所有拨号口径，不落盘、断开/换配置即失效；每次建连 `tls-trust-once` 审计（区分于 tls-insecure）；入口仅「校验失败 + 强制校验 + 未信任」时出现，UI-only 不进 MCP（用户显式决策） | ✅（本轮） | — |
 
 ## 3. 认证
 

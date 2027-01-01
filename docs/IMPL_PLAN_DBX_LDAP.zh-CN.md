@@ -150,6 +150,46 @@ DN 白名单约束（§6）。方法未注册返回 -32601。
 Start/Stop` 的归宿：profile CRUD 删除（宿主连接管理）、TestProfile → 
 `connection/test`、Start/Stop → 进程生命周期。
 
+### 5.2.1 连接体检与 TLS 证书面（`ldap/check`、`ldap/tls/certificate`、`ldap/tls/trust`）
+
+连接面板「体检/证书查看器」方法族（M5-b `ldap/check` + GAP §2 证书管理三个
+方法中的两个；**不进 MCP 工具清单**——`ldap/tls/trust` 是安全敏感的用户
+决策，必须由人在 UI 里显式做出，不能开放给 AI 自动化；`ldap/tls/certificate`
+是它的取证前置，随同保持 UI-only，与 `ldap/check`/presets 等连接级方法的
+现状一致）。
+
+- `ldap/check`：仅 `connectionId` → `{ok, network:{ok, latencyMs?, error?},
+  bind:{ok, skipped?, error?}}`。network 段全新短拨号（3s 窗口，拨完即关，
+  不残留连接、不改连接表状态）测延迟；bind 段会话探活（无会话时 skip）。
+  无副作用、不触发惰性建连。
+- `ldap/tls/certificate`：仅 `connectionId` → `{available, tlsMode:
+  "ldaps"|"starttls"|"none", probeError?, verified, verifyError?,
+  verifyEnforced, trustOnce, capturedAt?, chain?:[TLSCertificateInfo]}`。
+  **probe-first**：对连接端点做独立探测式 TLS 握手（无 bind、零目录副作用、
+  不建会话，语义同 `ldap/check` network 段的 3s 窗口）——探测跳过强制校验
+  （InsecureSkipVerify）以便「校验失败连不上」的场景照样拿到链；`verified/
+  verifyError` 是 report-only 校验结论，口径与真实建连一致（`tls_ca_path` →
+  自定义池，否则系统信任库 + DNSName）；`verifyEnforced` 反映连接配置
+  （`tls_verify`），前端据此区分「校验失败」与「校验已关闭」。`chain` 按
+  wire 顺序排列（index 0 = 服务器证书，其余为上级 CA），单张
+  `TLSCertificateInfo` 含 subject/issuer/serialNumber（hex）/version/
+  notBefore/notAfter（unix ms）/isCa/signatureAlgorithm/publicKeyAlgorithm/
+  keySize?/SAN 四组/sha1+sha256 指纹（冒号分隔大写 hex）/pem（完整 DER 内嵌，
+  导出零再加工）。`tlsMode=none` 时 `available=false` 且不发任何网络流量
+  （非错误、无 probeError）；探测失败（TCP 不通、StartTLS 被拒、无证书）
+  同为 `available=false` 但带 `probeError`。只含服务器公示的公开材料，无凭据。
+- `ldap/tls/trust`：仅 `connectionId` → `{success:true}`。**会话级信任**
+  （ADS 信任对话框同款）：置 `connEntry.trustOnce` 内存标志，生效时所有拨号
+  口径（共享建连/独立连接/搜索会话/check 短拨号）把 `TLSVerify` 折成 false
+  （与 `tls_verify=false` 走完全同一条建连代码路径），存储的 profile 不动
+  （不可变契约保持）。**不落盘、不进保存的连接配置**；断开或换配置重连
+  （条目重建）即失效。生效后的每次实际建连发一条 `tls-trust-once` 审计
+  （替代误导性的 `tls-insecure` 文案，来源可区分；承诺不变：每次建连一条，
+  Result 保持 ok/denied/error 三值契约，警示语义放 Detail）。信任决策必须
+  由用户在证书查看器里对当前探测到的链显式做出（前端入口仅在「校验失败 +
+  配置强制校验 + 尚未信任」时出现）；无「撤销」方法——需要收回时断开重连
+  即回到强制校验。
+
 ### 5.3 事件
 
 LDAP 无流式场景，仅一个：`ldap/audit`（写操作成功/拒绝后发

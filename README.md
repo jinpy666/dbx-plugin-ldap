@@ -36,7 +36,7 @@
 | 快速定位用户、组和服务账号 | DN 树浏览、分页搜索、RFC 4515 过滤器、可复用搜索预设；粘贴 `ldapsearch` 命令即可一键导入搜索条件 |
 | 安全地维护目录条目 | 查看、新增、编辑、重命名、删除，每一步都过只读模式、Base DN 白名单、屏蔽属性三重护栏，写入留审计 |
 | 什么企业目录都能连 | 从匿名、Simple 到 Kerberos/GSSAPI、NTLM、DIGEST-MD5、SASL External 的 8 种认证，OpenLDAP 与 Active Directory 通吃 |
-| 传输链路全程加密 | LDAP / StartTLS / LDAPS / ldapi，证书校验、自定义 CA、SNI 覆盖、mTLS 客户端证书齐备 |
+| 传输链路全程加密 | LDAP / StartTLS / LDAPS / ldapi，证书校验、自定义 CA、SNI 覆盖、mTLS 客户端证书齐备；证书查看器可查看链/指纹、导出 PEM/DER，自签证书可「信任本次会话」（仅内存，断开即失效） |
 | 核查目录结构与能力 | RootDSE、Schema 与属性元数据检查，服务器信息附带 Ping、TLS 模式和控件/扩展 OID 的 RFC 说明 |
 | 导出审计或交付数据 | LDIF 和 CSV 导出，保留 DN 与字段语义 |
 | 让 AI 参与目录运维 | 8 个 MCP 工具复用已保存连接与护栏，删除/重命名强制两阶段确认 |

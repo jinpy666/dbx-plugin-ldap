@@ -39,7 +39,7 @@ losing control.
 | Find users, groups, and service accounts fast | DN tree browsing, paged searches, RFC 4515 filters, reusable presets — or paste an `ldapsearch` command to import search criteria in one step |
 | Maintain entries without fear | View, create, edit, rename, and delete — every write passes read-only mode, Base DN allowlists, and blocked attributes, and leaves an audit record |
 | Connect to any enterprise directory | 8 authentication modes from anonymous and simple to Kerberos/GSSAPI, NTLM, DIGEST-MD5, and SASL External — OpenLDAP and Active Directory alike |
-| Keep the transport encrypted | LDAP / StartTLS / LDAPS / ldapi with certificate validation, custom CAs, SNI overrides, and mTLS client certificates |
+| Keep the transport encrypted | LDAP / StartTLS / LDAPS / ldapi with certificate validation, custom CAs, SNI overrides, and mTLS client certificates; the certificate viewer inspects the chain and fingerprints, exports PEM/DER, and self-signed certs can be trusted for the session (in memory only, gone on disconnect) |
 | Audit directory structure and capabilities | RootDSE, schema, and attribute metadata inspection; the server info dialog adds ping, TLS mode, and RFC descriptions for control/extension OIDs |
 | Export audit or delivery data | LDIF and CSV export that preserves DN semantics |
 | Let AI help with directory ops | 8 MCP tools that reuse saved connections and guards, with mandatory two-phase confirmation for deletes and renames |
