@@ -1971,3 +1971,68 @@ ssh 插件 2026-10-28 完成的新版 MCP 适配（`eca213fd` + `5663f1a5`）同
 全量 `scripts/test.sh`：前端 typecheck、vitest（91 文件 / 1339 用例）、Go
 vet/test、UI walkthrough、扩展 smoke 与 MCP smoke 均通过；OpenLDAP 主 smoke
 因容器不可用按设计 SKIP（19 SKIP），扩展 ops 6 PASS，MCP 13 PASS / 7 SKIP。
+
+## TLS 证书管理（查看器/导出/会话信任）实施与审计收口（2026-12-28/2027-01-01）
+
+### 功能（27a605d，GAP §2 ADS 证书管理对标）
+
+- **`ldap/tls/certificate`（probe-first 取证）**：对连接端点独立探测式 TLS
+  握手（无 bind、零目录副作用、不建会话，3s 窗口同 `ldap/check` network
+  段）；探测跳过强制校验（InsecureSkipVerify），校验结论按连接配置口径
+  （tls_ca_path/系统信任库/SNI）report-only 上报——「校验失败连不上」也能
+  拿到链。`backend/internal/ldapconn/tlsinfo.go`。
+- **`ldap/tls/trust`（会话级信任）**：`connEntry.trustOnce` 内存标志经
+  `effectiveProfileLocked()` 把所有拨号口径（共享建连/独立连接/搜索会话/
+  check 短拨号）的 TLSVerify 折成 false，存储 profile 不动；断开或换配置
+  重连（条目重建）即失效，不落盘。每次建连 `tls-trust-once` 审计（区分
+  tls-insecure 来源，承诺不变：每次建连一条）。
+- **前端**：`CertificateDialog.vue`（链层级/详情/指纹复制/PEM/导出）、
+  `certView.ts` 纯函数（四态校验映射/有效期/PEM→DER）、ConnectionsPanel
+  每行证书入口 + 证书类检查失败行内入口 + 信任后重跑检查、`isLdapTLSCertError`
+  错误归类；i18n cert 命名空间七语；导出走 fileSave 三级回退（既有通道，
+  无新宿主 API）。
+
+### 审计收口（本轮，d6adfe4 + a72e9e3）
+
+27a605d 交付时代码/测试齐全但完成定义四件套缺两件，本轮补齐：
+
+- **协议文档**：IMPL_PLAN §5.2.1（新）补 `ldap/check`（存量欠账）与两个
+  新方法的完整契约，并记录 MCP 取舍决策——`ldap/tls/trust` 是用户安全
+  决策，**刻意不进 MCP 工具清单**，不能开放给 AI 自动化。
+- **对标清单**：ADS_GAP_ANALYSIS §2 补证书查看器/导出/会话信任三行（✅）。
+- **smoke**：smoke_auth_test 新增 T7–T9（失败校验下的链取证；信任→检查
+  转绿→`tls-trust-once` 审计无凭据断言→断开重连复位；plain 短路/loose
+  关闭校验两态）。T8 首跑抓到审计落盘 action 带 `ldap/` 前缀
+  （main.go `auditAction`），过滤器改后缀匹配（与 T2 同口径）。
+- **README 双语**：传输加密行补证书查看器/导出/会话信任。
+
+### 安全要点（审查结论）
+
+- 信任标志仅 `connEntry` 内存态：Disconnect 删条目、Connect 换配置重建
+  条目即复位；不进保存的连接配置、不落盘（T8 smoke 钉住）。
+- 信任入口 UI-only 且需显式点击（`trustAvailable` 门：校验失败 + 强制
+  校验 + 未信任），不会在任何 TLS 失败上自动触发。
+- `isLdapTLSCertError` 只对 x509/certificate/tls handshake 类文案给内联
+  入口；网络/认证失败不出现「查看证书」（组件单测钉住反向用例）。
+- 导出只写用户所选单张证书的公开材料（PEM 内嵌 DER），无私钥（插件本就
+  不持有）；经宿主 fileSave 用户自选落盘，插件不留副本。
+- 审计记录只含 connectionId/action/target(URL)/result/detail，无证书内容
+  与凭据；probe 不发审计（不建会话、不落信任）。
+
+### 验证（2027-01-01 全量）
+
+- 后端：`gofmt -l` 干净、`go build ./...`、`go vet ./...`、`go test ./...`
+  七包全绿（tlsinfo_test 11 个 Test 函数：链解析/探测四态/自定义 CA/
+  StartTLS/plain 短路/不可达/trust 生效/换配置复位/审计/独立拨号审计）。
+- 前端：`pnpm install --frozen-lockfile`、`vue-tsc` 干净、vitest 95 文件
+  1392 用例全绿（certView 10 + CertificateDialog 15 + ConnectionsPanel.cert
+  5 + ldapErrors 增补；i18n 七语 key 集合守卫含新 cert 命名空间）、`pnpm
+  run build` 通过。
+- `scripts/validate_repo.py` PASS；connection-forms verify 19 组合 PASS；
+  scripts unittest 8 OK。
+- `scripts/test.sh` 全绿（EXIT=0）：UI walkthrough、.dbxp 打包、主 smoke
+  19 SKIP（该轮未给 BINDPW，见下）、扩展 ops 6 PASS、MCP smoke 13 PASS /
+  7 SKIP。
+- 主 smoke 补跑（容器 + BINDPW）：19 PASS / 0 FAIL（S15/S16 带设计内局部
+  跳过：memberOf overlay、managedBy schema 不在）；smoke_auth_test（TLS
+  容器）：13 PASS / 1 SKIP（容器无 DIGEST-MD5）。容器均即起即拆。
