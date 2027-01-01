@@ -16,7 +16,7 @@
   "source": "https://github.com/jinpy666/dbx-plugin-ldap",
   "homepage": "https://github.com/jinpy666/dbx-plugin-ldap",
   "license": "MIT",
-  "releaseNotes": "LDAP Studio v0.1.100 正式版。相对 v0.1.99：断网/断链自愈看守（web/docker 部署）——online/offline 即时信号 + whoami 有界探测兜底、恢复动作单飞（有界 reopen → 刷新目录树 → 重解 Base DN）、全部调用 15s 页面看门狗与 searchNext 分页挂起死锁有界化、sidecar not-connected 七语指引与树根重试按钮；目录树瞬时根加载失败自动重试；三轮代码审查修复（tls_verify fail-closed、分页护栏、向导双击防重、批量移动冲突预检/进度中止等）；stdio MCP 兼容 2026-07-28 与 2024-11-05 协议修订版（initialize 版本协商、server/discover 能力发现、成功结果 resultType）。",
+  "releaseNotes": "预发布版（0.1.101-beta.1，TLS 证书管理）。对标 ADS 证书查看器（GAP §2）：新增 ldap/tls/certificate 探测式证书取证——独立 TLS 握手（无 bind、零目录副作用），校验失败/未信任也能拿到服务器证书链，校验结论按连接配置口径 report-only 上报并区分「校验失败」与「配置关闭」；CertificateDialog 渲染链层级/subject/issuer/序列号/有效期/签名与公钥算法/SAN/SHA-1+SHA-256 指纹（一键复制）与 PEM 原文，过期/未生效警示，连接面板每行入口 + 证书类检查失败行内入口；PEM/DER 单张导出走 fileSave 三级回退（宿主另存为 → File System Access → 浏览器下载），只含公开证书材料。新增 ldap/tls/trust 会话级信任（ADS 信任对话框同款）：connEntry 内存标志把拨号口径 TLSVerify 折成 false（与 tls_verify=false 同一条建连路径），存储配置不动、不落盘，断开/换配置即失效（容器 smoke 钉住复位）；每次建连 tls-trust-once 审计（区分 tls-insecure，无凭据）；信任入口仅在「校验失败 + 强制校验 + 未信任」时出现，UI-only 不进 MCP（用户安全决策）；i18n cert 命名空间七语。文档收口：IMPL_PLAN §5.2.1 三个方法契约（含 ldap/check 存量补记）与 MCP 取舍记录、ADS_GAP_ANALYSIS §2 三行 ✅、README 双语；smoke_auth_test 新增 T7–T9。验证：gofmt/go vet/go test 全绿；vitest 95 文件 1392 用例全绿；scripts/test.sh 全绿；主 smoke 19 PASS，TLS smoke 13 PASS / 1 SKIP，扩展 ops 6 PASS，MCP smoke 13 PASS / 7 SKIP。",
   "localizations": {
     "zh-CN": {
       "name": "LDAP Studio",
